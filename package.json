@@ -1,0 +1,11 @@
+{
+  "name": "titlite-server",
+  "version": "1.0.0",
+  "main": "server.cjs",
+  "scripts": {
+    "start": "node server.cjs"
+  },
+  "dependencies": {
+    "socket.io": "^4.8.1"
+  }
+}
