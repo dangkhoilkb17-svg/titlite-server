@@ -1,13 +1,63 @@
-const http = require("http");
+# `server.js`
+
+```javascript
 const express = require("express");
-const bcrypt = require("bcrypt");
+const cors = require("cors");
+const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const Database = require("better-sqlite3");
+const http = require("http");
 const { Server } = require("socket.io");
 
 const app = express();
-
 const server = http.createServer(app);
+
+const PORT = process.env.PORT || 3000;
+
+const JWT_SECRET =
+    process.env.JWT_SECRET || "TITlite-change-this-secret";
+
+
+// =========================
+// MIDDLEWARE
+// =========================
+
+app.use(cors());
+app.use(express.json());
+
+
+// =========================
+// DATABASE
+// =========================
+
+const db = new Database("database.db");
+
+db.pragma("journal_mode = WAL");
+
+db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+        account TEXT NOT NULL,
+
+        username TEXT NOT NULL UNIQUE,
+
+        display_name TEXT NOT NULL,
+
+        password_hash TEXT NOT NULL,
+
+        birth_date TEXT NOT NULL,
+
+        register_method TEXT NOT NULL,
+
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+`);
+
+
+// =========================
+// SOCKET.IO
+// =========================
 
 const io = new Server(server, {
     cors: {
@@ -15,314 +65,187 @@ const io = new Server(server, {
     }
 });
 
-app.use(express.json());
+io.on("connection", (socket) => {
 
-const PORT = process.env.PORT || 3000;
-
-const JWT_SECRET =
-    process.env.JWT_SECRET ||
-    "TITLITE_CHANGE_THIS_SECRET";
-
-const db = new Database("database.db");
-
-db.pragma("journal_mode = WAL");
-
-
-/* =========================
-   DATABASE
-========================= */
-
-db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-
-        email TEXT UNIQUE NOT NULL,
-
-        username TEXT UNIQUE NOT NULL,
-
-        display_name TEXT NOT NULL,
-
-        password_hash TEXT,
-
-        github_id TEXT UNIQUE,
-
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    console.log(
+        "User connected:",
+        socket.id
     );
-`);
 
 
-/* =========================
-   HELPER
-========================= */
+    socket.on("chat-message", (message) => {
 
-function cleanUsername(username) {
+        io.emit("chat-message", {
+            text: message.text,
+            sender: message.sender
+        });
 
-    return String(username || "")
-        .trim()
-        .toLowerCase()
-        .replace(/^@/, "");
-}
+    });
 
 
-function getUserByUsername(username) {
+    socket.on("disconnect", () => {
 
-    return db.prepare(`
-        SELECT *
-        FROM users
-        WHERE username = ?
-    `).get(username);
-}
+        console.log(
+            "User disconnected:",
+            socket.id
+        );
 
+    });
 
-function getUserById(id) {
-
-    return db.prepare(`
-        SELECT *
-        FROM users
-        WHERE id = ?
-    `).get(id);
-}
+});
 
 
-function createToken(user) {
-
-    return jwt.sign(
-        {
-            id: user.id,
-
-            username: user.username,
-
-            displayName: user.display_name
-        },
-
-        JWT_SECRET,
-
-        {
-            expiresIn: "7d"
-        }
-    );
-}
-
-
-/* =========================
-   SERVER TEST
-========================= */
+// =========================
+// TEST
+// =========================
 
 app.get("/", (req, res) => {
 
     res.json({
-        name: "TITlite Server",
-
-        status: "online"
+        status: "online",
+        service: "TITlite server"
     });
+
 });
 
 
-/* =========================
-   REGISTER
-========================= */
+// =========================
+// REGISTER
+// =========================
 
 app.post("/api/register", async (req, res) => {
 
     try {
 
         const {
-            email,
+            account,
             username,
             displayName,
-            password
+            password,
+            birthDate,
+            method
         } = req.body;
 
 
         if (
-            !email ||
+            !account ||
             !username ||
             !displayName ||
-            !password
+            !password ||
+            !birthDate ||
+            !method
         ) {
 
             return res.status(400).json({
-
-                success: false,
-
                 message:
                     "Vui lòng nhập đầy đủ thông tin."
             });
+
         }
 
 
-        const cleanEmail =
-            String(email)
-                .trim()
-                .toLowerCase();
-
-
-        const cleanUser =
-            cleanUsername(username);
-
-
-        const cleanDisplay =
-            String(displayName)
-                .trim();
-
-
-        if (!/^[a-z0-9_]{3,20}$/.test(cleanUser)) {
+        // Username hợp lệ
+        if (!/^@[a-zA-Z0-9_.-]{3,30}$/.test(username)) {
 
             return res.status(400).json({
-
-                success: false,
-
                 message:
-                    "Username chỉ được chứa chữ thường, số và dấu _; dài 3-20 ký tự."
+                    "Username phải bắt đầu bằng @ và có 3-30 ký tự."
             });
+
         }
 
 
-        if (cleanDisplay.length < 1) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message:
-                    "Tên hiển thị không được để trống."
-            });
-        }
-
-
+        // Mật khẩu tối thiểu
         if (password.length < 8) {
 
             return res.status(400).json({
-
-                success: false,
-
                 message:
                     "Mật khẩu phải có ít nhất 8 ký tự."
             });
+
         }
 
 
-        const emailExists =
-            db.prepare(`
-                SELECT id
-                FROM users
-                WHERE email = ?
-            `).get(cleanEmail);
-
-
-        if (emailExists) {
-
-            return res.status(409).json({
-
-                success: false,
-
-                message:
-                    "Email này đã được sử dụng."
-            });
-        }
-
-
-        const usernameExists =
+        // Kiểm tra username
+        const existingUser =
             db.prepare(`
                 SELECT id
                 FROM users
                 WHERE username = ?
-            `).get(cleanUser);
+            `).get(username);
 
 
-        if (usernameExists) {
+        if (existingUser) {
 
             return res.status(409).json({
-
-                success: false,
-
                 message:
                     "Username này đã được sử dụng."
             });
+
         }
 
 
+        // Hash mật khẩu
         const passwordHash =
-            await bcrypt.hash(
-                password,
-                12
-            );
+            await bcrypt.hash(password, 12);
 
 
+        // Lưu tài khoản
         const result =
             db.prepare(`
-                INSERT INTO users
-                (
-                    email,
+                INSERT INTO users (
+                    account,
                     username,
                     display_name,
-                    password_hash
+                    password_hash,
+                    birth_date,
+                    register_method
                 )
-
-                VALUES (?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?)
             `).run(
-
-                cleanEmail,
-
-                cleanUser,
-
-                cleanDisplay,
-
-                passwordHash
+                account,
+                username,
+                displayName,
+                passwordHash,
+                birthDate,
+                method
             );
 
 
-        const user =
-            getUserById(
-                result.lastInsertRowid
-            );
-
-
-        const token =
-            createToken(user);
-
-
-        res.json({
-
-            success: true,
+        return res.status(201).json({
 
             message:
                 "Đăng ký thành công.",
 
-            token,
-
             user: {
-
-                id: user.id,
-
-                username:
-                    user.username,
-
-                displayName:
-                    user.display_name
+                id: result.lastInsertRowid,
+                username,
+                displayName
             }
+
         });
 
 
     } catch (error) {
 
-        console.error(error);
+        console.error(
+            "REGISTER ERROR:",
+            error
+        );
 
-
-        res.status(500).json({
-
-            success: false,
-
+        return res.status(500).json({
             message:
-                "Lỗi server."
+                "Lỗi máy chủ."
         });
+
     }
+
 });
 
 
-/* =========================
-   LOGIN
-========================= */
+// =========================
+// LOGIN
+// =========================
 
 app.post("/api/login", async (req, res) => {
 
@@ -337,68 +260,62 @@ app.post("/api/login", async (req, res) => {
         if (!username || !password) {
 
             return res.status(400).json({
-
-                success: false,
-
                 message:
                     "Vui lòng nhập username và mật khẩu."
             });
+
         }
-
-
-        const cleanUser =
-            cleanUsername(username);
 
 
         const user =
-            getUserByUsername(
-                cleanUser
-            );
+            db.prepare(`
+                SELECT *
+                FROM users
+                WHERE username = ?
+            `).get(username);
 
 
-        if (
-            !user ||
-            !user.password_hash
-        ) {
+        if (!user) {
 
             return res.status(401).json({
-
-                success: false,
-
                 message:
                     "Username hoặc mật khẩu không đúng."
             });
+
         }
 
 
-        const valid =
+        const passwordCorrect =
             await bcrypt.compare(
-
                 password,
-
                 user.password_hash
             );
 
 
-        if (!valid) {
+        if (!passwordCorrect) {
 
             return res.status(401).json({
-
-                success: false,
-
                 message:
                     "Username hoặc mật khẩu không đúng."
             });
+
         }
 
 
         const token =
-            createToken(user);
+            jwt.sign(
+                {
+                    userId: user.id,
+                    username: user.username
+                },
+                JWT_SECRET,
+                {
+                    expiresIn: "7d"
+                }
+            );
 
 
-        res.json({
-
-            success: true,
+        return res.json({
 
             message:
                 "Đăng nhập thành công.",
@@ -406,269 +323,114 @@ app.post("/api/login", async (req, res) => {
             token,
 
             user: {
-
                 id: user.id,
-
-                username:
-                    user.username,
-
-                displayName:
-                    user.display_name
+                username: user.username,
+                displayName: user.display_name
             }
+
         });
 
 
     } catch (error) {
 
-        console.error(error);
+        console.error(
+            "LOGIN ERROR:",
+            error
+        );
 
-
-        res.status(500).json({
-
-            success: false,
-
+        return res.status(500).json({
             message:
-                "Lỗi server."
+                "Lỗi máy chủ."
         });
+
     }
+
 });
 
 
-/* =========================
-   AUTH MIDDLEWARE
-========================= */
+// =========================
+// PROFILE
+// =========================
 
-function authenticate(req, res, next) {
+app.get("/api/profile", (req, res) => {
 
-    const header =
+    const auth =
         req.headers.authorization;
 
 
-    if (!header) {
+    if (!auth || !auth.startsWith("Bearer ")) {
 
         return res.status(401).json({
-
-            success: false,
-
             message:
                 "Chưa đăng nhập."
         });
+
     }
 
 
     const token =
-        header.startsWith("Bearer ")
-
-            ? header.substring(7)
-
-            : null;
-
-
-    if (!token) {
-
-        return res.status(401).json({
-
-            success: false,
-
-            message:
-                "Token không hợp lệ."
-        });
-    }
+        auth.substring(7);
 
 
     try {
 
-        req.user =
+        const decoded =
             jwt.verify(
                 token,
                 JWT_SECRET
             );
 
 
-        next();
-
-
-    } catch {
-
-        return res.status(401).json({
-
-            success: false,
-
-            message:
-                "Phiên đăng nhập đã hết hạn."
-        });
-    }
-}
-
-
-/* =========================
-   GET CURRENT USER
-========================= */
-
-app.get(
-    "/api/me",
-
-    authenticate,
-
-    (req, res) => {
-
         const user =
-            getUserById(
-                req.user.id
-            );
+            db.prepare(`
+                SELECT
+                    id,
+                    username,
+                    display_name,
+                    birth_date,
+                    register_method,
+                    created_at
+                FROM users
+                WHERE id = ?
+            `).get(decoded.userId);
 
 
         if (!user) {
 
             return res.status(404).json({
-
-                success: false,
-
                 message:
                     "Không tìm thấy tài khoản."
             });
+
         }
 
 
         res.json({
-
-            success: true,
-
-            user: {
-
-                id: user.id,
-
-                username:
-                    user.username,
-
-                displayName:
-                    user.display_name
-            }
+            user
         });
-    }
-);
-
-
-/* =========================
-   SOCKET AUTH
-========================= */
-
-io.use((socket, next) => {
-
-    const token =
-        socket.handshake.auth?.token;
-
-
-    if (!token) {
-
-        return next(
-            new Error(
-                "UNAUTHORIZED"
-            )
-        );
-    }
-
-
-    try {
-
-        socket.user =
-            jwt.verify(
-                token,
-                JWT_SECRET
-            );
-
-
-        next();
 
 
     } catch {
 
-        next(
-            new Error(
-                "INVALID_TOKEN"
-            )
-        );
+        res.status(401).json({
+            message:
+                "Token không hợp lệ hoặc đã hết hạn."
+        });
+
     }
+
 });
 
 
-/* =========================
-   SOCKET.IO CHAT
-========================= */
+// =========================
+// SERVER
+// =========================
 
-io.on("connection", (socket) => {
+server.listen(PORT, () => {
 
     console.log(
-        "Client connected:",
-        socket.id,
-
-        socket.user.username
+        `TITlite server running on port ${PORT}`
     );
 
-
-    socket.on(
-        "chat-message",
-
-        (data) => {
-
-            const text =
-                String(
-                    data?.text || ""
-                ).trim();
-
-
-            if (!text) {
-
-                return;
-            }
-
-
-            io.emit(
-                "chat-message",
-
-                {
-
-                    text,
-
-                    username:
-                        socket.user.username,
-
-                    displayName:
-                        socket.user.displayName
-                }
-            );
-        }
-    );
-
-
-    socket.on(
-        "disconnect",
-
-        () => {
-
-            console.log(
-                "Client disconnected:",
-                socket.id
-            );
-        }
-    );
 });
-
-
-/* =========================
-   START
-========================= */
-
-server.listen(
-
-    PORT,
-
-    "0.0.0.0",
-
-    () => {
-
-        console.log(
-            `TITlite server running on port ${PORT}`
-        );
-    }
-);
+```
