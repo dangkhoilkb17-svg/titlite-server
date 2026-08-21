@@ -1,4 +1,3 @@
-# `server.js`
 
 ```javascript
 const express = require("express");
